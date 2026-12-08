@@ -6,9 +6,9 @@ import type { HostSequencerOptions } from './sequencer'
 import type { FasterStateDir } from './stateFile'
 import type { TrustedBranchOption } from './trustedBranch'
 import { readFileSync } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { appendFile, mkdir, stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { relative, resolve } from 'pathe'
+import { dirname, relative, resolve } from 'pathe'
 import pm from 'picomatch'
 import { BaseSequencer } from 'vitest/node'
 import { GitNotFoundError } from './decision/errors'
@@ -35,6 +35,11 @@ const MODULE_CACHE_COMMENT = '\n//# vitestCache='
 
 type FasterLayerOptions = FasterOptions & { safety?: unknown; trustedBranch?: unknown }
 export type FasterLayer = boolean | FasterLayerOptions | undefined
+interface PendingRun {
+  startedAt: number
+  record: Record<string, unknown>
+}
+
 /** The fork's options for a project, plus the plugin's own `safety`. */
 type ResolvedOptions = ResolvedFasterOptions & { safety: FasterSafety; trustedBranch: TrustedBranchOption }
 
@@ -65,6 +70,7 @@ export class FasterHost {
   coverage: CoverageRole | undefined
   capture: Promise<FasterSourceSnapshots> | undefined
   private previousFiles: Set<RunnerTestFile> | undefined
+  private pendingRun: PendingRun | undefined
   private resolved = new WeakMap<TestProject, ResolvedOptions>()
   private projectFacades = new WeakMap<TestProject, any>()
   private specificationFacades = new WeakMap<TestSpecification, any>()
@@ -400,7 +406,7 @@ export class FasterHost {
           }
         })
       }))
-      let skippedOnBranch = 0
+      const skippedOnBranch: string[] = []
       const escaping: Record<'strict' | 'fast', string[]> = { strict: [], fast: [] }
       const selected = relevant.filter((spec) => {
         const id = key(spec)
@@ -408,19 +414,22 @@ export class FasterHost {
         if (!change || (!change.trusted && (!change.known || change.testChanged || change.changed)) || this.results.get(id)?.failed || changedReads.has(id) || (changedReadsOnBranch.has(id) && !change.trusted)) {
           return true
         }
-        if (change.trusted) {
-          skippedOnBranch++
-        }
         const safety = this.faster(spec.project).safety
         const opaque = this.escapes.get(id)?.opaque
-        if (safety === 'off' || !opaque?.length) {
-          return false
+        if (safety !== 'off' && opaque?.length) {
+          escaping[safety].push(`${relative(vitest.config.root, spec.moduleId)} (${opaque.slice(0, 2).map(escape => `${escape.kind}: ${escape.target}`).join(', ')}${opaque.length > 2 ? ', …' : ''})`)
+          if (safety === 'strict') {
+            return true
+          }
         }
-        escaping[safety].push(`${relative(vitest.config.root, spec.moduleId)} (${opaque.slice(0, 2).map(escape => `${escape.kind}: ${escape.target}`).join(', ')}${opaque.length > 2 ? ', …' : ''})`)
-        return safety === 'strict'
+        if (change.trusted) {
+          skippedOnBranch.push(id)
+        }
+        return false
       })
       this.reportEscaping(escaping)
-      await this.reportTrustedBranch(trustedBranches, skippedOnBranch)
+      await this.reportTrustedBranch(trustedBranches, skippedOnBranch.length)
+      this.pendingRun = await this.describeSelection(relevant, tracked, selected, changes, skippedOnBranch, trustedBranches)
       return selected
     }
   }
@@ -432,6 +441,60 @@ export class FasterHost {
     const resolved = (await Promise.all(branches.map(branch => branch.resolved()))).filter(Boolean)
     const names = resolved.map(branch => `${branch!.ref} at ${branch!.commit.slice(0, 9)}`).join(', ')
     this.vitest.logger.log(`[${PLUGIN_NAME}] trusted ${names}: skipped ${skipped} test file(s) whose changes since their last run all come from it`)
+  }
+
+  private async describeSelection(
+    relevant: TestSpecification[],
+    tracked: TestSpecification[],
+    selected: TestSpecification[],
+    changes: Map<TestSpecification, FasterSourceChange>,
+    skippedOnBranch: string[],
+    trustedBranches: ReturnType<typeof createTrustedBranch>[],
+  ): Promise<PendingRun> {
+    const selectedSet = new Set(selected)
+    const declined: Record<string, number> = {}
+    for (const spec of tracked) {
+      const reason = changes.get(spec)?.declinedOnBranch
+      if (reason && selectedSet.has(spec)) {
+        declined[reason] = (declined[reason] ?? 0) + 1
+      }
+    }
+    const branch = (await Promise.all(trustedBranches.map(branch => branch.resolved()))).find(Boolean)
+    return {
+      startedAt: Date.now(),
+      record: {
+        root: this.vitest.config.root,
+        trustedBranch: branch ? { ref: branch.ref, commit: branch.commit } : null,
+        files: relevant.length,
+        tracked: tracked.length,
+        selected: selected.length,
+        skippedOnBranch: skippedOnBranch.length,
+        skippedSinceLastRun: tracked.length - tracked.filter(spec => selectedSet.has(spec)).length - skippedOnBranch.length,
+        declinedOnBranch: declined,
+        skippedOnBranchMs: Math.round(skippedOnBranch.reduce((sum, id) => sum + (this.results.get(id)?.duration ?? 0), 0)),
+        workers: (this.vitest.config as any).maxWorkers ?? null,
+        skippedOnBranchFiles: skippedOnBranch,
+      },
+    }
+  }
+
+  private async writeRunLog(executed: RunnerTestFile[], reason: string): Promise<void> {
+    const pending = this.pendingRun
+    this.pendingRun = undefined
+    const runLog = this.stateDir?.runLog
+    if (!pending || !runLog || isCI()) {
+      return
+    }
+    const line = {
+      time: new Date(pending.startedAt).toISOString(),
+      ...pending.record,
+      executed: executed.length,
+      failed: executed.filter(file => file.result?.state === 'fail').length,
+      durationMs: Date.now() - pending.startedAt,
+      reason,
+    }
+    await mkdir(dirname(runLog), { recursive: true })
+    await appendFile(runLog, `${JSON.stringify(line)}\n`)
   }
 
   private reportEscaping(escaping: Record<'strict' | 'fast', string[]>): void {
@@ -534,6 +597,7 @@ export class FasterHost {
         this.previousFiles = undefined
         this.capture = undefined
         if (!previousFiles) {
+          await this.writeRunLog([], reason).catch(() => {})
           return
         }
         const files = this.vitest.state.getFiles()
@@ -550,6 +614,7 @@ export class FasterHost {
           await this.results.write()
         }
         catch {}
+        await this.writeRunLog(executed, reason).catch(() => {})
         await escapes
       },
       onTestRemoved: (id) => {

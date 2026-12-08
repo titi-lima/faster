@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { createRepository, git, runVitest } from './repository'
@@ -57,7 +57,10 @@ test('skips tests whose changes since their last run are all on the trusted bran
       "trusted": "[vitest-faster] trusted origin/main at <commit>: skipped 1 test file(s) whose changes since their last run all come from it",
     }
   `)
+  const runs = readFileSync(join(root, '.git/faster/runs.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  expect([runs.length, runs.at(-1).skippedOnBranch, runs.at(-1).skippedOnBranchFiles]).toEqual([3, 1, [':test/left.test.js']])
   expect((await run(root, { CI: 'true' })).files).toEqual(['left.test.js'])
+  expect(readFileSync(join(root, '.git/faster/runs.jsonl'), 'utf8').trim().split('\n')).toHaveLength(3)
 })
 
 test('runs a test that a trusted change now leads into code changed off the trusted branch', async () => {
@@ -160,4 +163,32 @@ test('skips a test whose import was deleted on the trusted branch', async () => 
   commitOnTrustedBranch(root, { 'src/value.js': 'export function left() { return 1 }\nexport function right() { return 2 }\n' })
 
   expect((await run(root)).files).toEqual([])
+})
+
+test('logs each run\'s selection to the repository\'s Git directory', async () => {
+  const root = await repositoryWithHistory()
+  commitOnTrustedBranch(root, { 'src/helper.js': values['src/helper.js'].replace('return 1 }', 'return 2 - 1 }') })
+  write(root, { 'src/value.js': values['src/value.js'].replace('return 1 }', 'return 2 - 1 }') })
+  await run(root)
+
+  const runs = readFileSync(join(root, '.git/faster/runs.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const { time, root: logged, trustedBranch, durationMs, skippedOnBranchMs, ...last } = runs.at(-1)
+  expect([runs.length, typeof time, logged === root, trustedBranch?.ref, typeof durationMs, typeof skippedOnBranchMs]).toEqual([3, 'string', true, 'origin/main', 'number', 'number'])
+  expect(last).toMatchInlineSnapshot(`
+    {
+      "declinedOnBranch": {
+        "changed-off-branch": 1,
+      },
+      "executed": 1,
+      "failed": 0,
+      "files": 3,
+      "reason": "passed",
+      "selected": 1,
+      "skippedOnBranch": 0,
+      "skippedOnBranchFiles": [],
+      "skippedSinceLastRun": 2,
+      "tracked": 3,
+      "workers": 1,
+    }
+  `)
 })

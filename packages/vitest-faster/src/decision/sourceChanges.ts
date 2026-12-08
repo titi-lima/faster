@@ -67,7 +67,10 @@ export interface FasterSourceChange {
   testChanged: boolean
   changedDependencies: number
   trusted: boolean
+  declinedOnBranch?: TrustDecline
 }
+
+export type TrustDecline = 'changed-off-branch' | 'imports-off-branch' | 'added-import-off-branch' | 'import-error'
 
 export interface TrustedBranchBase {
   trusts: (filepath: string) => boolean
@@ -116,11 +119,14 @@ export async function getTestSourceChanges(
   await Promise.all(comparisons.map(async ([specification, previous, changedPaths]) => {
     const sinceLastRun = await getChangeSinceLastRun(specification, previous, changedPaths, getTest(state, specification)?.functions)
     const selectedSinceLastRun = !previous || sinceLastRun.changed || trustedChanges?.readsChangedOnBranch(specification)
-    const unaffectedOnBranch = trusted && selectedSinceLastRun
-      && await isUnaffectedOnBranch(specification, previous, changedPaths, trusted, sources)
-    changes.set(specification, unaffectedOnBranch
-      ? { known: Boolean(previous), changed: false, testChanged: false, changedDependencies: 0, trusted: true }
-      : sinceLastRun)
+    if (!trusted || !selectedSinceLastRun) {
+      changes.set(specification, sinceLastRun)
+      return
+    }
+    const declined = await getTrustDecline(specification, previous, changedPaths, trusted, sources)
+    changes.set(specification, declined
+      ? { ...sinceLastRun, declinedOnBranch: declined }
+      : { known: Boolean(previous), changed: false, testChanged: false, changedDependencies: 0, trusted: true })
   }))
   return changes
 }
@@ -144,27 +150,36 @@ async function getChangeSinceLastRun(
   }
 }
 
-async function isUnaffectedOnBranch(
+async function getTrustDecline(
   specification: TestSpecification,
   previous: SourceSnapshot | undefined,
   changedPaths: string[],
   branch: TrustedBranchBase,
   sources: SourceCache,
-): Promise<boolean> {
+): Promise<TrustDecline | undefined> {
   const root = specification.project.config.root
   const absolutePaths = getOrCreate(sources.absolutePaths, root, () => new Map<string, string>())
   const isOnBranch = (filepath: string) => getOrCreate(sources.onBranch, filepath, () => branch.trusts(filepath))
   const isPathOnBranch = (path: string) => isOnBranch(getOrCreate(absolutePaths, path, () => resolve(root, path)))
   if (!changedPaths.every(isPathOnBranch)) {
-    return false
+    return 'changed-off-branch'
+  }
+  if (previous && !Object.keys(previous).every(isPathOnBranch)) {
+    return 'imports-off-branch'
   }
   const graph = previous
-    ? Object.keys(previous).every(isPathOnBranch) && await getImportsAddedOnBranch(specification, previous, changedPaths, sources)
+    ? await getImportsAddedOnBranch(specification, previous, changedPaths, sources)
     : await getTestDependencies(specification, new Set(), sources.imports).then(
         dependencies => [...dependencies, specification.moduleId],
         () => undefined,
       )
-  return Boolean(graph && graph.every(isOnBranch))
+  if (!graph) {
+    return 'import-error'
+  }
+  if (!graph.every(isOnBranch)) {
+    return previous ? 'added-import-off-branch' : 'imports-off-branch'
+  }
+  return undefined
 }
 
 async function getImportsAddedOnBranch(

@@ -148,6 +148,23 @@ but a branch you set in the configuration applies on CI too, where a build of
 that branch itself would trust every file and run nothing; use
 `trustedBranch: process.env.CI ? false : 'main'` there.
 
+### Run log
+
+Outside CI, when the history lives in a Git directory, each run appends one
+JSON line to `runs.jsonl` in the main worktree's `.git/faster/`, shared by
+every worktree, so it survives `git worktree remove`. A line holds:
+
+- the time, the root, and the trusted branch with its merge base;
+- how many test files there were, were tracked, were selected, were skipped
+  by the trusted branch and were skipped as unaffected since their last run;
+- why the trusted branch declined each selected test, counted by reason:
+  `changed-off-branch`, `imports-off-branch`, `added-import-off-branch` or
+  `import-error`;
+- the files the trusted branch skipped and the sum of their last recorded
+  durations;
+- the worker count, the files executed and failed, the wall time and how the
+  run ended.
+
 ### Projects
 
 FASTER applies to each project whose configuration contains the plugin, and
