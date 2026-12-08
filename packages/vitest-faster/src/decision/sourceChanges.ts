@@ -177,7 +177,7 @@ async function getImportsAddedOnBranch(
   const relativePaths = getOrCreate(sources.relativePaths, root, () => new Map<string, string>())
   const absolutePaths = getOrCreate(sources.absolutePaths, root, () => new Map<string, string>())
   const isRecorded = (filepath: string) => Object.hasOwn(previous, getOrCreate(relativePaths, filepath, () => slash(relative(root, filepath))))
-  const roots = changedOnBranch.map(path => getOrCreate(absolutePaths, path, () => resolve(root, path)))
+  const roots = changedOnBranch.map(path => getOrCreate(absolutePaths, path, () => resolve(root, path))).filter(filepath => existsSync(filepath))
   return getImportsOutside(specification, roots, isRecorded, sources.imports).then(added => [...added], () => undefined)
 }
 

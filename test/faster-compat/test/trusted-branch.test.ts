@@ -153,3 +153,11 @@ test('runs a test that already ran with a change of mine when the trusted branch
   commitOnTrustedBranch(root, { 'src/value.js': values['src/value.js'].replace('return two() }', 'return two() * 1 }') })
   expect((await run(root)).files).toEqual(['right.test.js'])
 })
+
+test('skips a test whose import was deleted on the trusted branch', async () => {
+  const root = await repositoryWithHistory()
+  git(root, 'rm', '-q', 'src/helper.js')
+  commitOnTrustedBranch(root, { 'src/value.js': 'export function left() { return 1 }\nexport function right() { return 2 }\n' })
+
+  expect((await run(root)).files).toEqual([])
+})
