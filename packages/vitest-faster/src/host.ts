@@ -453,10 +453,14 @@ export class FasterHost {
   ): Promise<PendingRun> {
     const selectedSet = new Set(selected)
     const declined: Record<string, number> = {}
+    const declinedBy = new Map<string, number>()
     for (const spec of tracked) {
-      const reason = changes.get(spec)?.declinedOnBranch
-      if (reason && selectedSet.has(spec)) {
-        declined[reason] = (declined[reason] ?? 0) + 1
+      const decline = changes.get(spec)?.declinedOnBranch
+      if (decline && selectedSet.has(spec)) {
+        declined[decline.reason] = (declined[decline.reason] ?? 0) + 1
+        for (const file of decline.offBranchFiles) {
+          declinedBy.set(file, (declinedBy.get(file) ?? 0) + 1)
+        }
       }
     }
     const branch = (await Promise.all(trustedBranches.map(branch => branch.resolved()))).find(Boolean)
@@ -471,6 +475,11 @@ export class FasterHost {
         skippedOnBranch: skippedOnBranch.length,
         skippedSinceLastRun: tracked.length - tracked.filter(spec => selectedSet.has(spec)).length - skippedOnBranch.length,
         declinedOnBranch: declined,
+        declinedOnBranchFiles: Object.fromEntries(
+          [...declinedBy]
+            .map(([file, tests]) => [relative(this.vitest.config.root, file), tests] as const)
+            .sort(([leftPath, left], [rightPath, right]) => right - left || leftPath.localeCompare(rightPath)),
+        ),
         skippedOnBranchMs: Math.round(skippedOnBranch.reduce((sum, id) => sum + (this.results.get(id)?.duration ?? 0), 0)),
         workers: (this.vitest.config as any).maxWorkers ?? null,
         skippedOnBranchFiles: skippedOnBranch,
