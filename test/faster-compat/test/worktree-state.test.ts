@@ -87,6 +87,7 @@ test('locates history in the worktree\'s Git directory only at the top of a work
   expect(resolveFasterStateDir(repository, cache(repository))).toEqual({
     dir: join(repository, '.git/faster/node_modules/.vite/vitest/hash'),
     seedDirs: [cache(repository)],
+    runLog: join(repository, '.git/faster/runs.jsonl'),
   })
   expect(resolveFasterStateDir(repository, join(repository, '..vitest/cache')).dir)
     .toBe(join(repository, '.git/faster/..vitest/cache'))
@@ -103,6 +104,7 @@ test('locates history in the worktree\'s Git directory only at the top of a work
   expect(resolveFasterStateDir(worktree, cache(worktree))).toEqual({
     dir: join(repository, '.git/worktrees', basename(worktree), 'faster/node_modules/.vite/vitest/hash'),
     seedDirs: [cache(worktree), join(repository, '.git/faster/node_modules/.vite/vitest/hash')],
+    runLog: join(repository, '.git/faster/runs.jsonl'),
   })
 
   const stale = mkdtempSync(join(tmpdir(), 'vitest-faster-stale-'))

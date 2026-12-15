@@ -10,6 +10,7 @@ export const FASTER_STATE_FILES = [FASTER_SOURCES_FILE, 'faster-results.json', '
 export interface FasterStateDir {
   dir: string
   seedDirs: string[]
+  runLog?: string
 }
 
 export function resolveFasterStateDir(root: string, cacheDir: string): FasterStateDir {
@@ -20,8 +21,9 @@ export function resolveFasterStateDir(root: string, cacheDir: string): FasterSta
     return { dir: cacheDir, seedDirs: [] }
   }
   const dir = join(gitDir, 'faster', cacheInRoot)
-  const shared = join(readCommonDir(gitDir), 'faster', cacheInRoot)
-  return { dir, seedDirs: shared === dir ? [cacheDir] : [cacheDir, shared] }
+  const common = join(readCommonDir(gitDir), 'faster')
+  const shared = join(common, cacheInRoot)
+  return { dir, seedDirs: shared === dir ? [cacheDir] : [cacheDir, shared], runLog: join(common, 'runs.jsonl') }
 }
 
 function resolveGitDir(root: string): string | undefined {
