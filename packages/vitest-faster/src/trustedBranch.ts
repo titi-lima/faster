@@ -30,14 +30,15 @@ export function createTrustedBranch(root: string, branch: string | undefined): T
 }
 
 export async function resolveTrustedBranch(root: string, branch: string | undefined): Promise<ResolvedTrustedBranch | undefined> {
-  const [top, ref] = await Promise.all([
+  const [top, ref, mergeHead] = await Promise.all([
     git(root, ['rev-parse', '--show-toplevel']),
     resolveRemoteRef(root, branch),
+    git(root, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']),
   ])
   if (top === undefined || !ref) {
     return undefined
   }
-  const commit = await git(top, ['merge-base', 'HEAD', ref])
+  const commit = await git(top, ['merge-base', ref, 'HEAD', ...(mergeHead ? [mergeHead] : [])])
   if (!commit) {
     return undefined
   }

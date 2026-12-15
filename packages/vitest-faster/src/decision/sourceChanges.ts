@@ -67,10 +67,15 @@ export interface FasterSourceChange {
   testChanged: boolean
   changedDependencies: number
   trusted: boolean
-  declinedOnBranch?: TrustDecline
+  declinedOnBranch?: TrustDeclined
 }
 
-export type TrustDecline = 'changed-off-branch' | 'imports-off-branch' | 'added-import-off-branch' | 'import-error'
+export type TrustDeclineReason = 'changed-off-branch' | 'imports-off-branch' | 'added-import-off-branch' | 'import-error'
+
+export interface TrustDeclined {
+  reason: TrustDeclineReason
+  offBranchFiles: string[]
+}
 
 export interface TrustedBranchBase {
   trusts: (filepath: string) => boolean
@@ -156,16 +161,17 @@ async function getTrustDecline(
   changedPaths: string[],
   branch: TrustedBranchBase,
   sources: SourceCache,
-): Promise<TrustDecline | undefined> {
+): Promise<TrustDeclined | undefined> {
   const root = specification.project.config.root
-  const absolutePaths = getOrCreate(sources.absolutePaths, root, () => new Map<string, string>())
-  const isOnBranch = (filepath: string) => getOrCreate(sources.onBranch, filepath, () => branch.trusts(filepath))
-  const isPathOnBranch = (path: string) => isOnBranch(getOrCreate(absolutePaths, path, () => resolve(root, path)))
-  if (!changedPaths.every(isPathOnBranch)) {
-    return 'changed-off-branch'
+  const toAbsolute = (path: string) => toAbsolutePath(sources, root, path)
+  const declineFor = (reason: TrustDeclineReason, filepaths: string[]): TrustDeclined | undefined => {
+    const offBranchFiles = filepaths.filter(filepath => !getOrCreate(sources.onBranch, filepath, () => branch.trusts(filepath)))
+    return offBranchFiles.length ? { reason, offBranchFiles } : undefined
   }
-  if (previous && !Object.keys(previous).every(isPathOnBranch)) {
-    return 'imports-off-branch'
+  const declined = declineFor('changed-off-branch', changedPaths.map(toAbsolute))
+    ?? (previous && declineFor('imports-off-branch', Object.keys(previous).map(toAbsolute)))
+  if (declined) {
+    return declined
   }
   const graph = previous
     ? await getImportsAddedOnBranch(specification, previous, changedPaths, sources)
@@ -174,12 +180,13 @@ async function getTrustDecline(
         () => undefined,
       )
   if (!graph) {
-    return 'import-error'
+    return { reason: 'import-error', offBranchFiles: [] }
   }
-  if (!graph.every(isOnBranch)) {
-    return previous ? 'added-import-off-branch' : 'imports-off-branch'
-  }
-  return undefined
+  return declineFor(previous ? 'added-import-off-branch' : 'imports-off-branch', graph)
+}
+
+function toAbsolutePath(sources: SourceCache, root: string, path: string): string {
+  return getOrCreate(getOrCreate(sources.absolutePaths, root, () => new Map<string, string>()), path, () => resolve(root, path))
 }
 
 async function getImportsAddedOnBranch(
@@ -190,9 +197,8 @@ async function getImportsAddedOnBranch(
 ): Promise<string[] | undefined> {
   const root = specification.project.config.root
   const relativePaths = getOrCreate(sources.relativePaths, root, () => new Map<string, string>())
-  const absolutePaths = getOrCreate(sources.absolutePaths, root, () => new Map<string, string>())
   const isRecorded = (filepath: string) => Object.hasOwn(previous, getOrCreate(relativePaths, filepath, () => slash(relative(root, filepath))))
-  const roots = changedOnBranch.map(path => getOrCreate(absolutePaths, path, () => resolve(root, path))).filter(filepath => existsSync(filepath))
+  const roots = changedOnBranch.map(path => toAbsolutePath(sources, root, path)).filter(filepath => existsSync(filepath))
   return getImportsOutside(specification, roots, isRecorded, sources.imports).then(added => [...added], () => undefined)
 }
 
@@ -351,8 +357,7 @@ async function readSnapshot(
   sources: SourceCache,
 ): Promise<SourceSnapshot> {
   const root = specification.project.config.root
-  const absolutePaths = getOrCreate(sources.absolutePaths, root, () => new Map())
-  const filepaths = paths.map(relativePath => getOrCreate(absolutePaths, relativePath, () => resolve(root, relativePath)))
+  const filepaths = paths.map(relativePath => toAbsolutePath(sources, root, relativePath))
   const reads: Promise<void>[] = []
   for (const filepath of filepaths) {
     if (!sources.hashes.has(filepath)) {

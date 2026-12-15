@@ -132,8 +132,9 @@ already tested by its CI.
 
 The plugin uses the branch's remote-tracking ref (`origin/main` for
 `main`), which is the code CI ran and costs no network call, and compares the
-working tree with its merge base with `HEAD`. A file that matches the merge
-base is on the trusted branch. A test is skipped when:
+working tree with its merge base with `HEAD` (while a merge is not yet
+committed, with the merge base the merge commit will have). A file that
+matches the merge base is on the trusted branch. A test is skipped when:
 
 - every source that changed since its last run, and every file it read that
   changed, is on the trusted branch, and
@@ -159,7 +160,8 @@ every worktree, so it survives `git worktree remove`. A line holds:
   by the trusted branch and were skipped as unaffected since their last run;
 - why the trusted branch declined each selected test, counted by reason:
   `changed-off-branch`, `imports-off-branch`, `added-import-off-branch` or
-  `import-error`;
+  `import-error`, and the files off the trusted branch that made it decline,
+  with how many tests each one held back;
 - the files the trusted branch skipped and the sum of their last recorded
   durations;
 - the worker count, the files executed and failed, the wall time and how the

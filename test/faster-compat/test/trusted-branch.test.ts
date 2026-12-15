@@ -115,6 +115,19 @@ test('skips a new test file from the trusted branch until it reaches code change
   expect((await run(root)).files).toEqual(['added.test.js', 'unrelated.test.js'])
 })
 
+test('trusts the trusted branch merged into the working tree before the merge is committed', async () => {
+  const root = await repositoryWithHistory()
+  git(root, 'checkout', '-q', '--detach')
+  commitOnTrustedBranch(root, { 'src/value.js': values['src/value.js'].replace('return 1 }', 'return 2 - 1 }') })
+  git(root, 'checkout', '-q', '-')
+  write(root, { 'notes.txt': 'mine\n' })
+  git(root, 'add', 'notes.txt')
+  git(root, 'commit', '-qm', 'mine')
+  git(root, 'merge', '-q', '--no-ff', '--no-commit', 'origin/main')
+
+  expect((await run(root)).files).toEqual([])
+})
+
 test('trusts nothing without a remote-tracking branch', async () => {
   const root = await repositoryWithHistory()
   git(root, 'update-ref', '-d', 'refs/remotes/origin/main')
@@ -178,6 +191,9 @@ test('logs each run\'s selection to the repository\'s Git directory', async () =
     {
       "declinedOnBranch": {
         "changed-off-branch": 1,
+      },
+      "declinedOnBranchFiles": {
+        "src/value.js": 1,
       },
       "executed": 1,
       "failed": 0,
